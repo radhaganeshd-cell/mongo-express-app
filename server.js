@@ -6,23 +6,97 @@ const app = express();
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-const MONGO_URL = process.env.MONGO_URI || "mongodb://127.0.0.1:27017";
+const MONGO_URL = process.env.MONGO_URI;
 
 const dbName = "books";
-const client = new MongoClient(MONGO_URL);
 
-let db;
+// Built-in in-memory fallback collection when MongoDB is not configured/reachable
+const createInMemoryCollection = (initialDocs = []) => {
+  const docs = [...initialDocs];
+  return {
+    insertOne: async (doc) => {
+      const inserted = { _id: new ObjectId(), ...doc };
+      docs.push(inserted);
+      return { insertedId: inserted._id };
+    },
+    find: (query = {}) => ({
+      toArray: async () =>
+        docs.filter((doc) =>
+          Object.entries(query).every(([k, v]) => doc[k] === v),
+        ),
+    }),
+    findOne: async (query) =>
+      docs.find((doc) =>
+        Object.entries(query).every(([k, v]) =>
+          k === "_id" ? String(doc._id) === String(v) : doc[k] === v,
+        ),
+      ) || null,
+    updateOne: async (query, update) => {
+      const idx = docs.findIndex((doc) => String(doc._id) === String(query._id));
+      if (idx === -1) return { matchedCount: 0 };
+      docs[idx] = { ...docs[idx], ...(update.$set || update) };
+      return { matchedCount: 1 };
+    },
+    deleteOne: async (query) => {
+      const idx = docs.findIndex((doc) => String(doc._id) === String(query._id));
+      if (idx === -1) return { deletedCount: 0 };
+      docs.splice(idx, 1);
+      return { deletedCount: 1 };
+    },
+  };
+};
 
-// Connect to MongoDB
-client
-  .connect()
-  .then(() => {
-    console.log("Connected to MongoDB");
-    db = client.db(dbName);
-  })
-  .catch((err) => {
-    console.error("Failed to connect to MongoDB:", err);
+const fallbackCollection = createInMemoryCollection([
+  {
+    _id: new ObjectId(),
+    title: "Clean Code",
+    author: "Robert C. Martin",
+    category: "Programming",
+  },
+  {
+    _id: new ObjectId(),
+    title: "The Pragmatic Programmer",
+    author: "Andrew Hunt",
+    category: "Programming",
+  },
+]);
+
+let db = { collection: () => fallbackCollection };
+
+if (MONGO_URL) {
+  const client = new MongoClient(MONGO_URL, {
+    serverSelectionTimeoutMS: 3000,
   });
+  client
+    .connect()
+    .then(() => {
+      console.log("Connected to MongoDB");
+      db = client.db(dbName);
+    })
+    .catch((err) => {
+      console.warn(
+        "MongoDB unreachable, using built-in in-memory store:",
+        err.message,
+      );
+    });
+} else {
+  console.warn("MONGO_URI not set, using built-in in-memory books store.");
+}
+
+// Root route
+app.get("/", (req, res) => {
+  res.status(200).json({
+    message: "Mongo Express Books API is running",
+    endpoints: {
+      listBooks: "GET /api/v1/books",
+      filterByCategory: "GET /api/v1/books?category=Programming",
+      getBook: "GET /api/v1/books/:id",
+      createBook: "POST /api/v1/books",
+      updateBook: "PUT /api/v1/books/:id",
+      deleteBook: "DELETE /api/v1/books/:id",
+    },
+  });
+});
 
 // Create a new book
 // POST: http://localhost:7000/api/v1/books
